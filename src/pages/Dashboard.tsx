@@ -154,6 +154,21 @@ const summarize = (items: RecordItem[]) => ({
     }),
   ),
 });
+const summarizeForObject = (items: RecordItem[], object: string) => {
+  const summary = summarize(items);
+  if (!object) return summary;
+  const scores = items
+    .map((record) => record.objects[object])
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return {
+    ...summary,
+    total: scores.length,
+    approved: scores.filter((score) => score >= OBJECT_APPROVAL_SCORE).length,
+    average: avg(scores),
+    highest: scores.length ? Math.max(...scores) : null,
+    lowest: scores.length ? Math.min(...scores) : null,
+  };
+};
 type Filters = {
   nome: string;
   genero: string;
@@ -165,7 +180,8 @@ type Filters = {
   cargo: string;
   turno: string;
   prova: string;
-  tempo: string;
+  tempoInicial: string;
+  tempoFinal: string;
   aplicador: string;
   objeto: string;
 };
@@ -180,7 +196,8 @@ const initial: Filters = {
   cargo: "",
   turno: "",
   prova: "",
-  tempo: "",
+  tempoInicial: "",
+  tempoFinal: "",
   aplicador: "",
   objeto: "",
 };
@@ -300,10 +317,20 @@ export default function Dashboard({
   }, []);
   const set = (k: keyof Filters, v: string) =>
     setFilters((f) => ({ ...f, [k]: v }));
-  const matches = (r: RecordItem, result?: string) => {
+  const objectIsAvailable = (dataset: "teorico" | "pratico", object: string) => {
+    if (!data || !object) return true;
+    const records = dataset === "teorico" ? data.records.theoretical : data.records.practical;
+    return records.some((record) => typeof record.objects[object] === "number" && record.objects[object] !== 0);
+  };
+  const matches = (r: RecordItem, result?: string, dataset: "teorico" | "pratico" = mode === "teorico" ? "teorico" : "pratico") => {
     const min =
         filters.idadeInicial === "" ? null : Number(filters.idadeInicial),
-      max = filters.idadeFinal === "" ? null : Number(filters.idadeFinal);
+      max = filters.idadeFinal === "" ? null : Number(filters.idadeFinal),
+      minServiceTime = filters.tempoInicial === "" ? null : Number(filters.tempoInicial),
+      maxServiceTime = filters.tempoFinal === "" ? null : Number(filters.tempoFinal),
+      selectedObjectResult = filters.objeto
+        ? Number(r.objects[filters.objeto]) >= OBJECT_APPROVAL_SCORE ? "Aprovado" : "Reprovado"
+        : null;
     return (
       (!filters.nome ||
         r.nome
@@ -322,20 +349,22 @@ export default function Dashboard({
       (!filters.cargo || r.cargo === filters.cargo) &&
       (!filters.turno || r.turno === filters.turno) &&
       (!filters.prova || r.prova === filters.prova) &&
-      (!filters.tempo || String(r.tempo ?? "") === filters.tempo) &&
       (!filters.aplicador || r.aplicador === filters.aplicador) &&
+      (!filters.objeto || objectIsAvailable(dataset, filters.objeto)) &&
       (!filters.resultado ||
-        (result ?? (isApproved(r.resultado) ? "Aprovado" : "Reprovado")) ===
+        (result ?? selectedObjectResult ?? (isApproved(r.resultado) ? "Aprovado" : "Reprovado")) ===
           filters.resultado) &&
       (min === null || (r.idade !== null && r.idade >= min)) &&
-      (max === null || (r.idade !== null && r.idade <= max))
+      (max === null || (r.idade !== null && r.idade <= max)) &&
+      (minServiceTime === null || (r.tempo !== null && r.tempo >= minServiceTime)) &&
+      (maxServiceTime === null || (r.tempo !== null && r.tempo <= maxServiceTime))
     );
   };
   const calc = useMemo(() => {
     if (!data) return null;
     const source =
         mode === "teorico" ? data.records.theoretical : data.records.practical,
-      summary = summarize(source.filter((record) => matches(record))),
+      summary = summarizeForObject(source.filter((record) => matches(record)), filters.objeto),
       tMap = new Map<string, RecordItem>();
     for (const record of data.records.theoretical) {
       const prior = tMap.get(record.matricula);
@@ -348,8 +377,12 @@ export default function Dashboard({
     const pairs = data.records.practical.flatMap((p) => {
       const t = tMap.get(p.matricula);
       if (!t) return [];
-      const status =
-          isApproved(t.resultado) && isApproved(p.resultado)
+      if (filters.objeto && (!objectIsAvailable("teorico", filters.objeto) || !objectIsAvailable("pratico", filters.objeto))) return [];
+      const status = filters.objeto
+        ? Number(t.objects[filters.objeto]) >= OBJECT_APPROVAL_SCORE && Number(p.objects[filters.objeto]) >= OBJECT_APPROVAL_SCORE
+          ? "Aprovado"
+          : "Reprovado"
+        : isApproved(t.resultado) && isApproved(p.resultado)
             ? "Aprovado"
             : "Reprovado",
         merged = {
@@ -361,10 +394,10 @@ export default function Dashboard({
           cargo: p.cargo || t.cargo,
           idade: p.idade ?? t.idade,
         };
-      return matches(merged, status) ? [{ t, p, status, merged }] : [];
+      return matches(merged, status, "pratico") ? [{ t, p, status, merged }] : [];
     });
-    const theoretical = summarize(pairs.map((x) => x.t)),
-      practical = summarize(pairs.map((x) => x.p)),
+    const theoretical = summarizeForObject(pairs.map((x) => x.t), filters.objeto),
+      practical = summarizeForObject(pairs.map((x) => x.p), filters.objeto),
       candidates = pairs.map(({ t, p, status, merged }) => ({
         candidateKey: merged.candidateKey,
         matricula: merged.matricula,
@@ -377,9 +410,9 @@ export default function Dashboard({
         turno: merged.turno,
         provaT: t.prova,
         provaP: p.prova,
-        teorica: t.nota ?? 0,
-        pratica: p.nota ?? 0,
-        gap: (p.nota ?? 0) - (t.nota ?? 0),
+        teorica: filters.objeto ? (t.objects[filters.objeto] ?? 0) : (t.nota ?? 0),
+        pratica: filters.objeto ? (p.objects[filters.objeto] ?? 0) : (p.nota ?? 0),
+        gap: filters.objeto ? (p.objects[filters.objeto] ?? 0) - (t.objects[filters.objeto] ?? 0) : (p.nota ?? 0) - (t.nota ?? 0),
         status,
       })),
       gap = {
@@ -414,19 +447,20 @@ export default function Dashboard({
     base =
       mode === "teorico" ? data.records.theoretical : data.records.practical,
     filteredBase = base.filter((record) => matches(record)),
-    single = summarize(filteredBase),
+    single = summarizeForObject(filteredBase, filters.objeto),
     theoretical = isGap
       ? calc.theoretical
       : mode === "teorico"
         ? single
-        : summarize(
-            data.records.theoretical.filter((record) => matches(record)),
+        : summarizeForObject(
+            data.records.theoretical.filter((record) => matches(record, undefined, "teorico")),
+            filters.objeto,
           ),
     practical = isGap
       ? calc.practical
       : mode === "pratico"
         ? single
-        : summarize(data.records.practical.filter((record) => matches(record))),
+        : summarizeForObject(data.records.practical.filter((record) => matches(record, undefined, "pratico")), filters.objeto),
     objects = Array.from({ length: 11 }, (_, i) => {
       const name = `O${i + 1}`;
       const hasTheoreticalAssessment = data.records.theoretical.some((record) =>
@@ -437,10 +471,10 @@ export default function Dashboard({
       );
       const theoreticalValues = isGap
         ? calc.pairs.map(({ t }) => t.objects[name])
-        : data.records.theoretical.filter((record) => matches(record)).map((record) => record.objects[name]);
+        : data.records.theoretical.filter((record) => matches(record, undefined, "teorico")).map((record) => record.objects[name]);
       const practicalValues = isGap
         ? calc.pairs.map(({ p }) => p.objects[name])
-        : data.records.practical.filter((record) => matches(record)).map((record) => record.objects[name]);
+        : data.records.practical.filter((record) => matches(record, undefined, "pratico")).map((record) => record.objects[name]);
       const theoreticalValid = theoreticalValues.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
       const practicalValid = practicalValues.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
       const theoreticalAverage = hasTheoreticalAssessment ? avgOrNull(theoreticalValid) : null;
@@ -479,7 +513,6 @@ export default function Dashboard({
       ),
     ].sort((a, b) => a.localeCompare(b, "pt-BR")),
     filterSource = mode === "gap" ? data.records.practical : base,
-    tempoValues = [...new Set(filterSource.map((record) => record.tempo).filter((value): value is number => value !== null).map(String))].sort((a, b) => Number(a) - Number(b)),
     aplicadorValues = [...new Set(filterSource.map((record) => record.aplicador).filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b, "pt-BR")),
     title =
       mode === "teorico"
@@ -487,11 +520,13 @@ export default function Dashboard({
         : mode === "pratico"
           ? `${view === "quantitativo" ? "Resultados" : "Desempenho"} prático`
           : view === "quantitativo" ? "Resultados da análise de GAP" : "Desempenho por objeto";
-  const completedRecords = filteredBase.filter(hasCompleteApplication),
+  const completedRecords = filters.objeto ? filteredBase : filteredBase.filter(hasCompleteApplication),
     resultTotal = isGap ? calc.candidates.length : completedRecords.length,
     resultApproved = isGap
       ? calc.candidates.filter((record) => record.status === "Aprovado").length
-      : completedRecords.filter((record) => isApproved(record.resultado)).length,
+      : completedRecords.filter((record) => filters.objeto
+        ? Number(record.objects[filters.objeto]) >= OBJECT_APPROVAL_SCORE
+        : isApproved(record.resultado)).length,
     distributionTotal = view === "quantitativo" ? resultTotal : total,
     distributionApproved = view === "quantitativo" ? resultApproved : approvedCount,
     objectsWithoutPracticalAssessment = objects.filter((object) => object.avaliacoesPraticas === 0),
@@ -525,6 +560,11 @@ export default function Dashboard({
         pareados: paired.length,
       };
     });
+  const rankedObjectEntries = (filters.objeto
+      ? [[filters.objeto, calc.summary.objects[filters.objeto] ?? 0]]
+      : Object.entries(calc.summary.objects)) as Array<[string, number]>,
+    bestObject = [...rankedObjectEntries].sort((a, b) => b[1] - a[1])[0],
+    worstObject = [...rankedObjectEntries].sort((a, b) => a[1] - b[1])[0];
   const exportData = isGap
       ? calc.candidates.map(gapExportRow)
       : filteredBase.map(recordExportRow),
@@ -667,14 +707,18 @@ export default function Dashboard({
               all="Todas"
               onChange={(v) => set("prova", v)}
             />
-            <Select
-              label="Tempo"
-              value={filters.tempo}
-              values={tempoValues}
-              all="Todos"
-              formatValue={formatServiceTime}
-              onChange={(v) => set("tempo", v)}
-            />
+            <div className="age-filter service-time-filter">
+              <label>
+                Tempo de Serviço (inicial)
+                <input type="number" min="0" step="0.01" value={filters.tempoInicial} onChange={(e) => set("tempoInicial", e.target.value)} placeholder="0,00" />
+                {filters.tempoInicial && <small>{formatServiceTime(filters.tempoInicial)}</small>}
+              </label>
+              <label>
+                Tempo de Serviço (final)
+                <input type="number" min="0" step="0.01" value={filters.tempoFinal} onChange={(e) => set("tempoFinal", e.target.value)} placeholder="10,00" />
+                {filters.tempoFinal && <small>{formatServiceTime(filters.tempoFinal)}</small>}
+              </label>
+            </div>
             <Select
               label="Aplicador"
               value={filters.aplicador}
@@ -720,7 +764,7 @@ export default function Dashboard({
         Exibindo <strong>{total}</strong> registro{total === 1 ? "" : "s"} com
         os filtros atuais
       </div>
-      <section className="kpi-grid">
+      <section className={view === "desempenho" && !isGap ? "performance-kpi-layout" : "kpi-grid"}>
         {view === "quantitativo" ? (
           <>
             <Card
@@ -806,6 +850,7 @@ export default function Dashboard({
           </>
         ) : (
           <>
+            <section className="kpi-subgrid kpi-subgrid-main">
             <Card
               icon={<Users />}
               title="APLICAÇÕES"
@@ -843,8 +888,10 @@ export default function Dashboard({
               }
               tone="orange"
             />
+            <div className="kpi-empty" aria-hidden="true" />
+            </section>
             {mode === "teorico" ? (
-              <>
+              <section className="kpi-subgrid kpi-subgrid-secondary">
                 <DifficultyCard
                   title="ACERTOS FÁCIL"
                   data={calc.summary.difficulty.facil}
@@ -860,9 +907,10 @@ export default function Dashboard({
                   data={calc.summary.difficulty.dificil}
                   tone="purple"
                 />
-              </>
+                <div className="kpi-empty" aria-hidden="true" />
+              </section>
             ) : (
-              <>
+              <section className="kpi-subgrid kpi-subgrid-secondary">
                 <Card
                   icon={<Target />}
                   title="CENÁRIO 1"
@@ -907,8 +955,9 @@ export default function Dashboard({
                   detail="Média de acertos"
                   tone="orange"
                 />
-              </>
+              </section>
             )}
+            <section className="kpi-subgrid kpi-subgrid-tertiary">
             <Card
               icon={<TrendingUp />}
               title="MAIOR NOTA"
@@ -930,25 +979,18 @@ export default function Dashboard({
             <Card
               icon={<Award />}
               title="MELHOR OBJETO"
-              value={
-                Object.entries(calc.summary.objects).sort(
-                  (a, b) => b[1] - a[1],
-                )[0]?.[0] || "—"
-              }
-              detail={fmt(Math.max(...Object.values(calc.summary.objects), 0))}
+              value={bestObject?.[0] || "—"}
+              detail={bestObject ? fmt(bestObject[1]) : "—"}
               tone="purple"
             />
             <Card
               icon={<TrendingDown />}
               title="PIOR OBJETO"
-              value={
-                Object.entries(calc.summary.objects).sort(
-                  (a, b) => a[1] - b[1],
-                )[0]?.[0] || "—"
-              }
-              detail={fmt(Math.min(...Object.values(calc.summary.objects)))}
+              value={worstObject?.[0] || "—"}
+              detail={worstObject ? fmt(worstObject[1]) : "—"}
               tone="orange"
             />
+            </section>
           </>
         )}
       </section>
@@ -1202,6 +1244,7 @@ export default function Dashboard({
         {!isGap && (
           <SortableParticipantTable
             records={displayRecords}
+            selectedObject={filters.objeto}
             onSelect={(record) => setSelectedParticipant(record.candidateKey)}
           />
         )}
@@ -1382,9 +1425,11 @@ function displayValue(value: unknown) {
 }
 function SortableParticipantTable({
   records,
+  selectedObject,
   onSelect,
 }: {
   records: RecordItem[];
+  selectedObject: string;
   onSelect: (record: RecordItem) => void;
 }) {
   const [sort, setSort] = useState<keyof RecordItem>("nome"),
@@ -1431,6 +1476,7 @@ function SortableParticipantTable({
                   </button>
                 </th>
               ))}
+              {selectedObject && <><th>{selectedObject} (%)</th><th>Resultado no objeto</th></>}
             </tr>
           </thead>
           <tbody>
@@ -1444,6 +1490,7 @@ function SortableParticipantTable({
                 {participantColumns.map((c) => (
                   <td key={c.key}>{displayValue(r[c.key])}</td>
                 ))}
+                {selectedObject && <><td>{fmt(Number(r.objects[selectedObject] ?? 0))}</td><td><span className={`status ${Number(r.objects[selectedObject]) >= OBJECT_APPROVAL_SCORE ? "approved" : "rejected"}`}>{Number(r.objects[selectedObject]) >= OBJECT_APPROVAL_SCORE ? "Aprovado" : "Reprovado"}</span></td></>}
               </tr>
             ))}
           </tbody>
