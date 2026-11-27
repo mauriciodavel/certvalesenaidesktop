@@ -35,16 +35,22 @@ export default function App() {
   return (
     <Shell user={user} onLogout={() => setUser(null)}>
       <Routes>
-        <Route path="/teorico" element={<Dashboard mode="teorico" />} />
-        <Route path="/pratico" element={<Dashboard mode="pratico" />} />
-        <Route path="/gap" element={<Dashboard mode="gap" />} />
+        <Route path="/teorico" element={<Navigate to="/teorico/quantitativo" replace />} />
+        <Route path="/teorico/quantitativo" element={<Dashboard mode="teorico" view="quantitativo" />} />
+        <Route path="/teorico/desempenho" element={<Dashboard mode="teorico" view="desempenho" />} />
+        <Route path="/pratico" element={<Navigate to="/pratico/quantitativo" replace />} />
+        <Route path="/pratico/quantitativo" element={<Dashboard mode="pratico" view="quantitativo" />} />
+        <Route path="/pratico/desempenho" element={<Dashboard mode="pratico" view="desempenho" />} />
+        <Route path="/gap" element={<Navigate to="/gap/quantitativo" replace />} />
+        <Route path="/gap/quantitativo" element={<Dashboard mode="gap" view="quantitativo" />} />
+        <Route path="/gap/desempenho" element={<Dashboard mode="gap" view="desempenho" />} />
         <Route path="/participante/:candidateKey" element={<Participant />} />
         <Route
           path="/atualizacoes"
           element={user.role === "admin" ? <Updates /> : <Navigate to="/gap" />}
         />
         <Route path="/usuarios" element={user.role === "admin" ? <Users currentUserId={user.id} /> : <Navigate to="/gap" />} />
-        <Route path="*" element={<Navigate to="/gap" />} />
+        <Route path="*" element={<Navigate to="/gap/quantitativo" />} />
       </Routes>
     </Shell>
   );

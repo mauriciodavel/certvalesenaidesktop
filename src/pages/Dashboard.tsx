@@ -25,6 +25,11 @@ import {
   LabelList,
   Pie,
   PieChart,
+  PolarAngleAxis,
+  PolarGrid,
+  PolarRadiusAxis,
+  Radar,
+  RadarChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -34,6 +39,19 @@ import { api } from "../api";
 import { exportRows, selectExportFields, type ExportFormat, type ExportRow } from "../export";
 import type { DashboardData, RecordItem } from "../types";
 const fmt = (n: number) => `${n.toFixed(1).replace(".", ",")}%`;
+const fmtGap = (n: number) => `${n > 0 ? "+" : ""}${fmt(n)}`;
+const formatServiceTime = (value: string) => {
+  const yearsValue = Number(value);
+  if (!Number.isFinite(yearsValue) || yearsValue < 0) return value;
+  const totalMonths = Math.max(Math.round(yearsValue * 12), 0);
+  const years = Math.floor(totalMonths / 12);
+  const months = totalMonths % 12;
+  if (!years) return `${totalMonths} ${totalMonths === 1 ? "mês" : "meses"}`;
+  if (!months) return `${years} ${years === 1 ? "ano" : "anos"}`;
+  return `${years} ${years === 1 ? "ano" : "anos"} e ${months} ${months === 1 ? "mês" : "meses"}`;
+};
+const OBJECT_APPROVAL_SCORE = 70;
+type DashboardView = "quantitativo" | "desempenho";
 const isApproved = (v: string | null | undefined) =>
   String(v ?? "")
     .toLowerCase()
@@ -147,6 +165,9 @@ type Filters = {
   cargo: string;
   turno: string;
   prova: string;
+  tempo: string;
+  aplicador: string;
+  objeto: string;
 };
 const initial: Filters = {
   nome: "",
@@ -159,6 +180,9 @@ const initial: Filters = {
   cargo: "",
   turno: "",
   prova: "",
+  tempo: "",
+  aplicador: "",
+  objeto: "",
 };
 const recordExportRow = (record: RecordItem): ExportRow => ({
   "Matrícula": record.matricula,
@@ -251,8 +275,10 @@ const DifficultyCard = ({
 );
 export default function Dashboard({
   mode,
+  view,
 }: {
   mode: "teorico" | "pratico" | "gap";
+  view: DashboardView;
 }) {
   const [data, setData] = useState<DashboardData | null>(null),
     [error, setError] = useState(""),
@@ -296,6 +322,8 @@ export default function Dashboard({
       (!filters.cargo || r.cargo === filters.cargo) &&
       (!filters.turno || r.turno === filters.turno) &&
       (!filters.prova || r.prova === filters.prova) &&
+      (!filters.tempo || String(r.tempo ?? "") === filters.tempo) &&
+      (!filters.aplicador || r.aplicador === filters.aplicador) &&
       (!filters.resultado ||
         (result ?? (isApproved(r.resultado) ? "Aprovado" : "Reprovado")) ===
           filters.resultado) &&
@@ -371,6 +399,7 @@ export default function Dashboard({
       practical,
       candidates,
       gap,
+      pairs,
       pairedRecords: pairs.map((x) => x.merged),
     };
   }, [data, mode, filters]);
@@ -400,13 +429,31 @@ export default function Dashboard({
         : summarize(data.records.practical.filter((record) => matches(record))),
     objects = Array.from({ length: 11 }, (_, i) => {
       const name = `O${i + 1}`;
+      const hasTheoreticalAssessment = data.records.theoretical.some((record) =>
+        typeof record.objects[name] === "number" && record.objects[name] !== 0,
+      );
+      const hasPracticalAssessment = data.records.practical.some((record) =>
+        typeof record.objects[name] === "number" && record.objects[name] !== 0,
+      );
+      const theoreticalValues = isGap
+        ? calc.pairs.map(({ t }) => t.objects[name])
+        : data.records.theoretical.filter((record) => matches(record)).map((record) => record.objects[name]);
+      const practicalValues = isGap
+        ? calc.pairs.map(({ p }) => p.objects[name])
+        : data.records.practical.filter((record) => matches(record)).map((record) => record.objects[name]);
+      const theoreticalValid = theoreticalValues.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+      const practicalValid = practicalValues.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+      const theoreticalAverage = hasTheoreticalAssessment ? avgOrNull(theoreticalValid) : null;
+      const practicalAverage = hasPracticalAssessment ? avgOrNull(practicalValid) : null;
       return {
         name,
-        Teórica: theoretical.objects[name],
-        Prática: practical.objects[name],
-        GAP: calc.gap.objects[name],
+        Teórica: theoreticalAverage,
+        Prática: practicalAverage,
+        GAP: theoreticalAverage === null || practicalAverage === null ? null : practicalAverage - theoreticalAverage,
+        avaliacoesTeoricas: hasTheoreticalAssessment ? theoreticalValid.length : 0,
+        avaliacoesPraticas: hasPracticalAssessment ? practicalValid.length : 0,
       };
-    }),
+    }).filter((object) => !filters.objeto || object.name === filters.objeto),
     total = isGap ? calc.gap.matched : calc.summary.total,
     approvedCount = isGap ? calc.gap.approvedBoth : calc.summary.approved,
     active = Object.values(filters).filter(Boolean).length,
@@ -431,12 +478,53 @@ export default function Dashboard({
           .filter(Boolean),
       ),
     ].sort((a, b) => a.localeCompare(b, "pt-BR")),
+    filterSource = mode === "gap" ? data.records.practical : base,
+    tempoValues = [...new Set(filterSource.map((record) => record.tempo).filter((value): value is number => value !== null).map(String))].sort((a, b) => Number(a) - Number(b)),
+    aplicadorValues = [...new Set(filterSource.map((record) => record.aplicador).filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b, "pt-BR")),
     title =
       mode === "teorico"
-        ? "Desempenho teórico"
+        ? `${view === "quantitativo" ? "Resultados" : "Desempenho"} teórico`
         : mode === "pratico"
-          ? "Desempenho prático"
-          : "Desempenho por objeto";
+          ? `${view === "quantitativo" ? "Resultados" : "Desempenho"} prático`
+          : view === "quantitativo" ? "Resultados da análise de GAP" : "Desempenho por objeto";
+  const completedRecords = filteredBase.filter(hasCompleteApplication),
+    resultTotal = isGap ? calc.candidates.length : completedRecords.length,
+    resultApproved = isGap
+      ? calc.candidates.filter((record) => record.status === "Aprovado").length
+      : completedRecords.filter((record) => isApproved(record.resultado)).length,
+    distributionTotal = view === "quantitativo" ? resultTotal : total,
+    distributionApproved = view === "quantitativo" ? resultApproved : approvedCount,
+    objectsWithoutPracticalAssessment = objects.filter((object) => object.avaliacoesPraticas === 0),
+    objectResults = objects.map(({ name, avaliacoesTeoricas, avaliacoesPraticas }) => {
+      if (isGap) {
+        if (!avaliacoesTeoricas || !avaliacoesPraticas)
+          return { name, Aprovados: 0, Reprovados: 0 };
+        const eligible = calc.pairs.filter(({ t, p }) => t.objects[name] !== null && p.objects[name] !== null);
+        const approved = eligible.filter(({ t, p }) => Number(t.objects[name]) >= OBJECT_APPROVAL_SCORE && Number(p.objects[name]) >= OBJECT_APPROVAL_SCORE).length;
+        return { name, Aprovados: approved, Reprovados: eligible.length - approved };
+      }
+      if ((mode === "pratico" && !avaliacoesPraticas) || (mode === "teorico" && !avaliacoesTeoricas))
+        return { name, Aprovados: 0, Reprovados: 0 };
+      const eligible = filteredBase.filter((record) => record.objects[name] !== null && record.objects[name] !== undefined);
+      const approved = eligible.filter((record) => Number(record.objects[name]) >= OBJECT_APPROVAL_SCORE).length;
+      return { name, Aprovados: approved, Reprovados: eligible.length - approved };
+    }),
+    quantitativeGapObjects = objects.map(({ name, avaliacoesTeoricas, avaliacoesPraticas }) => {
+      if (!avaliacoesTeoricas || !avaliacoesPraticas)
+        return { name, Teórica: null, Prática: null, GAP: null, pareados: 0 };
+      const paired = calc.pairs.filter(({ t, p }) =>
+        typeof t.objects[name] === "number" && typeof p.objects[name] === "number",
+      );
+      const theoreticalApproved = paired.filter(({ t }) => Number(t.objects[name]) >= OBJECT_APPROVAL_SCORE).length;
+      const practicalApproved = paired.filter(({ p }) => Number(p.objects[name]) >= OBJECT_APPROVAL_SCORE).length;
+      return {
+        name,
+        Teórica: theoreticalApproved,
+        Prática: practicalApproved,
+        GAP: practicalApproved - theoreticalApproved,
+        pareados: paired.length,
+      };
+    });
   const exportData = isGap
       ? calc.candidates.map(gapExportRow)
       : filteredBase.map(recordExportRow),
@@ -477,9 +565,11 @@ export default function Dashboard({
           <span className="eyebrow">PAINEL DE CERTIFICAÇÃO</span>
           <h1>{title}</h1>
           <p>
-            {isGap
-              ? "Comparativo teórico vs. prático"
-              : "Visão consolidada dos resultados e objetos de conhecimento"}
+            {view === "quantitativo"
+              ? "Quantitativo de participantes aprovados e reprovados"
+              : isGap
+                ? "Comparativo percentual teórico vs. prático"
+                : "Médias e percentuais de desempenho"}
           </p>
         </div>
         <div className="page-actions">
@@ -577,6 +667,28 @@ export default function Dashboard({
               all="Todas"
               onChange={(v) => set("prova", v)}
             />
+            <Select
+              label="Tempo"
+              value={filters.tempo}
+              values={tempoValues}
+              all="Todos"
+              formatValue={formatServiceTime}
+              onChange={(v) => set("tempo", v)}
+            />
+            <Select
+              label="Aplicador"
+              value={filters.aplicador}
+              values={aplicadorValues}
+              all="Todos"
+              onChange={(v) => set("aplicador", v)}
+            />
+            <Select
+              label="Objeto"
+              value={filters.objeto}
+              values={Array.from({ length: 11 }, (_, index) => `O${index + 1}`)}
+              all="Todos"
+              onChange={(v) => set("objeto", v)}
+            />
             <div className="age-filter">
               <label>
                 Idade inicial
@@ -609,7 +721,44 @@ export default function Dashboard({
         os filtros atuais
       </div>
       <section className="kpi-grid">
-        {isGap ? (
+        {view === "quantitativo" ? (
+          <>
+            <Card
+              icon={<Users />}
+              title={isGap ? "CANDIDATOS PAREADOS" : "PARTICIPANTES AVALIADOS"}
+              value={String(resultTotal)}
+              detail="Com resultado concluído"
+              tone="teal"
+            />
+            <Card
+              icon={<CheckCircle2 />}
+              title={isGap ? "APROVADOS EM AMBAS" : "APROVADOS"}
+              value={String(resultApproved)}
+              detail={resultTotal ? fmt((resultApproved / resultTotal) * 100) : "0,0%"}
+              tone="green"
+            />
+            <Card
+              icon={<XCircle />}
+              title="REPROVADOS"
+              value={String(Math.max(resultTotal - resultApproved, 0))}
+              detail={resultTotal ? fmt((Math.max(resultTotal - resultApproved, 0) / resultTotal) * 100) : "0,0%"}
+              tone="orange"
+            />
+            <Card
+              icon={<Award />}
+              title="TAXA DE APROVAÇÃO"
+              value={resultTotal ? fmt((resultApproved / resultTotal) * 100) : "0,0%"}
+              detail="Participantes com resultado"
+              tone="purple"
+            />
+            {!isGap && (
+              <>
+                <Card icon={<Users />} title="APLICAÇÕES" value={String(applicationsCount)} detail="Provas devidamente aplicadas" />
+                <Card icon={<Users />} title="PARTICIPANTES AUSENTES" value={String(absentRecords.length)} detail="Clique para visualizar" tone="orange" onClick={() => setAbsentModal(true)} />
+              </>
+            )}
+          </>
+        ) : isGap ? (
           <>
             <Card
               icon={<BookOpen />}
@@ -808,14 +957,38 @@ export default function Dashboard({
           <div className="panel-title">
             <div>
               <h3>
-                {isGap
+                {view === "quantitativo"
+                  ? "Aprovados e reprovados por objeto"
+                  : isGap
                   ? "Comparativo por objeto"
                   : "Média por objeto de conhecimento"}
               </h3>
-              <p>Percentual médio dos registros filtrados</p>
+              <p>{view === "quantitativo" ? `Critério por objeto: nota mínima de ${OBJECT_APPROVAL_SCORE}%` : "Percentual médio dos registros filtrados"}</p>
             </div>
           </div>
-          <ResponsiveContainer width="100%" height={300}>
+          {view === "quantitativo" && mode === "pratico" && objectsWithoutPracticalAssessment.length > 0 && (
+            <div className="gap-coverage-warning">
+              <strong>Objetos não avaliados na prática:</strong>{" "}
+              {objectsWithoutPracticalAssessment.map((object) => object.name).join(", ")}.
+              Eles permanecem no eixo do gráfico, sem barras de aprovados ou reprovados.
+            </div>
+          )}
+          <ResponsiveContainer width="100%" height={view === "quantitativo" && mode === "teorico" ? 360 : 300}>
+            {view === "quantitativo" ? (
+            <BarChart data={objectResults} barGap={3} margin={{ top: 28, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="4 4" vertical={false} />
+              <XAxis dataKey="name" tickFormatter={(name) => mode === "pratico" && objectsWithoutPracticalAssessment.some((object) => object.name === name) ? `${name}*` : name} />
+              <YAxis allowDecimals={false} />
+              <Tooltip formatter={(value) => [Number(value), "Participantes"]} />
+              <Legend />
+              <Bar dataKey="Aprovados" fill="#28b35a" radius={[4, 4, 0, 0]}>
+                <LabelList dataKey="Aprovados" position="top" />
+              </Bar>
+              <Bar dataKey="Reprovados" fill="#e63838" radius={[4, 4, 0, 0]}>
+                <LabelList dataKey="Reprovados" position="top" />
+              </Bar>
+            </BarChart>
+            ) : (
             <BarChart data={objects} barGap={3}>
               <CartesianGrid strokeDasharray="4 4" vertical={false} />
               <XAxis dataKey="name" />
@@ -857,6 +1030,7 @@ export default function Dashboard({
                 />
               </Bar>
             </BarChart>
+            )}
           </ResponsiveContainer>
         </div>
         <div className="panel donut">
@@ -865,10 +1039,10 @@ export default function Dashboard({
             <PieChart>
               <Pie
                 data={[
-                  { name: "Aprovados", value: approvedCount },
+                  { name: "Aprovados", value: distributionApproved },
                   {
                     name: "Reprovados",
-                    value: Math.max(total - approvedCount, 0),
+                    value: Math.max(distributionTotal - distributionApproved, 0),
                   },
                 ]}
                 dataKey="value"
@@ -884,7 +1058,7 @@ export default function Dashboard({
               </Pie>
               <Tooltip
                 formatter={(value) => [
-                  `${value} (${total ? fmt((Number(value) / total) * 100) : "0,0%"})`,
+                  `${value} (${distributionTotal ? fmt((Number(value) / distributionTotal) * 100) : "0,0%"})`,
                   "Participantes",
                 ]}
               />
@@ -895,17 +1069,17 @@ export default function Dashboard({
               <i className="green" />
               Aprovados{" "}
               <b>
-                {approvedCount} (
-                {total ? fmt((approvedCount / total) * 100) : "0,0%"})
+                {distributionApproved} (
+                {distributionTotal ? fmt((distributionApproved / distributionTotal) * 100) : "0,0%"})
               </b>
             </span>
             <span>
               <i className="red" />
               Reprovados{" "}
               <b>
-                {Math.max(total - approvedCount, 0)} (
-                {total
-                  ? fmt((Math.max(total - approvedCount, 0) / total) * 100)
+                {Math.max(distributionTotal - distributionApproved, 0)} (
+                {distributionTotal
+                  ? fmt((Math.max(distributionTotal - distributionApproved, 0) / distributionTotal) * 100)
                   : "0,0%"}
                 )
               </b>
@@ -913,7 +1087,7 @@ export default function Dashboard({
           </div>
         </div>
       </section>
-      {isGap && (
+      {isGap && view === "desempenho" && (
         <div className="gap-analysis-grid">
           <section className="panel gap-panel" data-export-chart data-export-title="Análise de GAP por objeto">
             <div className="panel-title">
@@ -922,25 +1096,31 @@ export default function Dashboard({
                 <p>Prática − Teórica para os candidatos filtrados</p>
               </div>
             </div>
+            {objectsWithoutPracticalAssessment.length > 0 && (
+              <div className="gap-coverage-warning">
+                <strong>Objetos sem avaliação prática:</strong>{" "}
+                {objectsWithoutPracticalAssessment.map((object) => object.name).join(", ")}.
+                O GAP desses objetos não é calculado e permanece sem barra no gráfico.
+              </div>
+            )}
             <ResponsiveContainer width="100%" height={380}>
               <BarChart data={objects}>
                 <CartesianGrid strokeDasharray="4 4" vertical={false} />
                 <XAxis dataKey="name" />
                 <YAxis tickFormatter={(x) => `${x}%`} />
-                <Tooltip formatter={(x) => fmt(Number(x))} />
-                <Bar dataKey="GAP" radius={[4, 4, 0, 0]}>
+                <Tooltip filterNull={false} content={<GapObjectTooltip />} />
+                <Bar dataKey="GAP" minPointSize={6} radius={[4, 4, 0, 0]}>
                   {objects.map((o) => (
                     <Cell
                       key={o.name}
-                      fill={o.GAP >= 0 ? "#8152c9" : "#e63838"}
+                      fill={o.GAP === null ? "#aab5c3" : o.GAP >= 0 ? "#8152c9" : "#e63838"}
                     />
                   ))}
                   <LabelList
                     dataKey="GAP"
-                    position="center"
-                    angle={-90}
-                    fill="#fff"
-                    formatter={(v: unknown) => fmt(Number(v))}
+                    position="top"
+                    fill="#334a67"
+                    formatter={(v: unknown) => v === null || v === undefined ? "—" : fmtGap(Number(v))}
                   />
                 </Bar>
               </BarChart>
@@ -962,16 +1142,63 @@ export default function Dashboard({
                 <span>Prática pior que Teórica</span>
               </p>
             </div>
+            <div>
+              <i className="gray" />
+              <p>
+                <strong>Sem barra</strong>
+                <span>Objeto não avaliado em uma das modalidades</span>
+              </p>
+            </div>
+          </aside>
+        </div>
+      )}
+      {isGap && view === "quantitativo" && (
+        <div className="gap-analysis-grid">
+          <section className="panel gap-panel" data-export-chart data-export-title="Análise quantitativa de GAP por objeto">
+            <div className="panel-title">
+              <div>
+                <h3>Análise de GAP por objeto</h3>
+                <p>Prática − Teórica para os candidatos filtrados</p>
+              </div>
+            </div>
+            {objectsWithoutPracticalAssessment.length > 0 && (
+              <div className="gap-coverage-warning">
+                <strong>Objetos sem avaliação prática:</strong>{" "}
+                {objectsWithoutPracticalAssessment.map((object) => object.name).join(", ")}.
+                O GAP quantitativo desses objetos não é calculado.
+              </div>
+            )}
+            <ResponsiveContainer width="100%" height={380}>
+              <BarChart data={quantitativeGapObjects}>
+                <CartesianGrid strokeDasharray="4 4" vertical={false} />
+                <XAxis dataKey="name" />
+                <YAxis allowDecimals={false} />
+                <Tooltip filterNull={false} content={<QuantitativeGapTooltip />} />
+                <Bar dataKey="GAP" minPointSize={6} radius={[4, 4, 0, 0]}>
+                  {quantitativeGapObjects.map((object) => (
+                    <Cell key={object.name} fill={object.GAP === null ? "#aab5c3" : object.GAP >= 0 ? "#8152c9" : "#e63838"} />
+                  ))}
+                  <LabelList dataKey="GAP" position="top" fill="#334a67" formatter={(value: unknown) => value === null || value === undefined ? "—" : `${Number(value) > 0 ? "+" : ""}${Number(value)}`} />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </section>
+          <aside className="gap-interpretation panel">
+            <h3>Como interpretar</h3>
+            <div><i className="purple" /><p><strong>GAP &gt; 0</strong><span>Mais aprovados no objeto na prática</span></p></div>
+            <div><i className="red" /><p><strong>GAP &lt; 0</strong><span>Menos aprovados no objeto na prática</span></p></div>
+            <div><i className="gray" /><p><strong>Sem barra</strong><span>Objeto não avaliado em uma das modalidades</span></p></div>
           </aside>
         </div>
       )}
       <section className={`participant-grid ${isGap ? "ranking-only" : ""}`}>
-        <ParticipantRanking
-          mode={mode}
-          records={filteredBase}
-          candidates={calc.candidates}
-          onSelect={(key) => setSelectedParticipant(key)}
-        />
+        {view === "desempenho" && <ObjectRadar mode={mode} objects={objects} />}
+        {isGap && view === "quantitativo" && (
+          <QuantitativeObjectRadar
+            objects={objectResults}
+            unavailableObjects={objectsWithoutPracticalAssessment.map((object) => object.name)}
+          />
+        )}
         {!isGap && (
           <SortableParticipantTable
             records={displayRecords}
@@ -1026,12 +1253,14 @@ function Select({
   value,
   values,
   all,
+  formatValue = (value) => value,
   onChange,
 }: {
   label: string;
   value: string;
   values: string[];
   all: string;
+  formatValue?: (value: string) => string;
   onChange: (v: string) => void;
 }) {
   return (
@@ -1040,7 +1269,7 @@ function Select({
       <select value={value} onChange={(e) => onChange(e.target.value)}>
         <option value="">{all}</option>
         {values.map((x) => (
-          <option key={x}>{x}</option>
+          <option key={x} value={x}>{formatValue(x)}</option>
         ))}
       </select>
     </label>
@@ -1068,6 +1297,60 @@ function ObjectTooltip({
           {item.name}: <b>{fmt(Number(item.value))}</b>
         </span>
       ))}
+    </div>
+  );
+}
+
+function GapObjectTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{
+    payload: {
+      name: string;
+      GAP: number | null;
+      avaliacoesTeoricas: number;
+      avaliacoesPraticas: number;
+    };
+  }>;
+}) {
+  const object = payload?.[0]?.payload;
+  if (!active || !object) return null;
+  return (
+    <div className="chart-tooltip">
+      <strong>{object.name} — {objectTitles[object.name]}</strong>
+      <span>Avaliações teóricas: <b>{object.avaliacoesTeoricas}</b></span>
+      <span>Avaliações práticas: <b>{object.avaliacoesPraticas}</b></span>
+      <span>GAP: <b>{object.GAP === null ? "Não calculável" : fmtGap(object.GAP)}</b></span>
+    </div>
+  );
+}
+
+function QuantitativeGapTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{
+    payload: {
+      name: string;
+      Teórica: number | null;
+      Prática: number | null;
+      GAP: number | null;
+      pareados: number;
+    };
+  }>;
+}) {
+  const object = payload?.[0]?.payload;
+  if (!active || !object) return null;
+  return (
+    <div className="chart-tooltip">
+      <strong>{object.name} — {objectTitles[object.name]}</strong>
+      <span>Aprovados na teórica: <b>{object.Teórica ?? "Não avaliado"}</b></span>
+      <span>Aprovados na prática: <b>{object.Prática ?? "Não avaliado"}</b></span>
+      <span>Participantes pareados: <b>{object.pareados}</b></span>
+      <span>GAP quantitativo: <b>{object.GAP === null ? "Não calculável" : `${object.GAP > 0 ? "+" : ""}${object.GAP}`}</b></span>
     </div>
   );
 }
@@ -1166,6 +1449,74 @@ function SortableParticipantTable({
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+function ObjectRadar({
+  mode,
+  objects,
+}: {
+  mode: "teorico" | "pratico" | "gap";
+  objects: Array<Record<string, string | number | null>>;
+}) {
+  return (
+    <section className="panel ranking-panel" data-export-chart data-export-title="Desempenho por objeto">
+      <div className="panel-title">
+        <div>
+          <h3>Desempenho por objeto</h3>
+          <p>Perfil percentual médio nos objetos selecionados</p>
+        </div>
+      </div>
+      <ResponsiveContainer width="100%" height={430}>
+        <RadarChart data={objects} outerRadius="72%">
+          <PolarGrid />
+          <PolarAngleAxis dataKey="name" />
+          <PolarRadiusAxis domain={[0, 100]} tickFormatter={(value) => `${value}%`} />
+          <Tooltip content={<ObjectTooltip />} />
+          {mode !== "pratico" && (
+            <Radar name="Teórica" dataKey="Teórica" stroke="#0755a6" fill="#0755a6" fillOpacity={0.28} />
+          )}
+          {mode !== "teorico" && (
+            <Radar name="Prática" dataKey="Prática" stroke="#ff8a1f" fill="#ff8a1f" fillOpacity={0.2} />
+          )}
+          {mode === "gap" && <Legend />}
+        </RadarChart>
+      </ResponsiveContainer>
+    </section>
+  );
+}
+function QuantitativeObjectRadar({
+  objects,
+  unavailableObjects,
+}: {
+  objects: Array<{ name: string; Aprovados: number; Reprovados: number }>;
+  unavailableObjects: string[];
+}) {
+  return (
+    <section className="panel ranking-panel" data-export-chart data-export-title="Quantitativo por objeto">
+      <div className="panel-title">
+        <div>
+          <h3>Desempenho por objeto</h3>
+          <p>Quantidade de aprovados e reprovados nos objetos selecionados</p>
+        </div>
+      </div>
+      {unavailableObjects.length > 0 && (
+        <div className="gap-coverage-warning">
+          <strong>Sem avaliação prática:</strong> {unavailableObjects.join(", ")}.
+          Esses objetos permanecem no eixo, sem quantitativos.
+        </div>
+      )}
+      <ResponsiveContainer width="100%" height={430}>
+        <RadarChart data={objects} outerRadius="72%">
+          <PolarGrid />
+          <PolarAngleAxis dataKey="name" />
+          <PolarRadiusAxis allowDecimals={false} />
+          <Tooltip formatter={(value) => [Number(value), "Participantes"]} />
+          <Radar name="Aprovados" dataKey="Aprovados" stroke="#28b35a" fill="#28b35a" fillOpacity={0.28} />
+          <Radar name="Reprovados" dataKey="Reprovados" stroke="#e63838" fill="#e63838" fillOpacity={0.18} />
+          <Legend />
+        </RadarChart>
+      </ResponsiveContainer>
     </section>
   );
 }
@@ -1337,7 +1688,8 @@ function CandidateTable({
   onSelect: (key: string) => void;
 }) {
   const [sort, setSort] = useState<keyof GapCandidate>("nome"),
-    [direction, setDirection] = useState<"asc" | "desc">("asc");
+    [direction, setDirection] = useState<"asc" | "desc">("asc"),
+    [page, setPage] = useState(1);
   const sorted = useMemo(
     () =>
       [...candidates].sort((a, b) => {
@@ -1353,6 +1705,13 @@ function CandidateTable({
       }),
     [candidates, sort, direction],
   );
+  const pageSize = 100,
+    pageCount = Math.max(Math.ceil(sorted.length / pageSize), 1),
+    currentPage = Math.min(page, pageCount),
+    firstRecord = sorted.length ? (currentPage - 1) * pageSize + 1 : 0,
+    lastRecord = Math.min(currentPage * pageSize, sorted.length),
+    visibleCandidates = sorted.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  useEffect(() => setPage(1), [candidates, sort, direction]);
   const change = (key: keyof GapCandidate) => {
     if (sort === key) setDirection((d) => (d === "asc" ? "desc" : "asc"));
     else {
@@ -1365,7 +1724,7 @@ function CandidateTable({
       <div className="panel-title">
         <div>
           <h3>Desempenho dos candidatos</h3>
-          <p>{candidates.length} registros pareados e filtrados</p>
+          <p>{candidates.length} registros pareados e filtrados · exibindo {firstRecord}–{lastRecord}</p>
         </div>
       </div>
       <div className="table-scroll">
@@ -1389,7 +1748,7 @@ function CandidateTable({
             </tr>
           </thead>
           <tbody>
-            {sorted.slice(0, 100).map((c) => (
+            {visibleCandidates.map((c) => (
               <tr
                 key={`${c.matricula}-${c.provaT}-${c.provaP}`}
                 className="clickable-row"
@@ -1426,6 +1785,13 @@ function CandidateTable({
           </tbody>
         </table>
       </div>
+      {pageCount > 1 && (
+        <div className="table-pagination" aria-label="Paginação da tabela de GAP">
+          <button type="button" disabled={currentPage === 1} onClick={() => setPage((value) => Math.max(value - 1, 1))}>Anterior</button>
+          <span>Página <strong>{currentPage}</strong> de <strong>{pageCount}</strong></span>
+          <button type="button" disabled={currentPage === pageCount} onClick={() => setPage((value) => Math.min(value + 1, pageCount))}>Próxima</button>
+        </div>
+      )}
     </section>
   );
 }

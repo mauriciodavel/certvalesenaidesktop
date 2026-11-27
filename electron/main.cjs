@@ -6,7 +6,21 @@ const { pathToFileURL } = require('node:url');
 protocol.registerSchemesAsPrivileged([{ scheme: 'certifica', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 
 let mainWindow;
+let activationPending = false;
 const tokenPath = () => path.join(app.getPath('userData'), 'access-token.bin');
+
+function activateMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    activationPending = true;
+    return;
+  }
+
+  activationPending = false;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.moveTop();
+  mainWindow.focus();
+}
 
 function registerSecureTokenStore() {
   ipcMain.handle('auth:get-token', async () => {
@@ -51,13 +65,15 @@ async function start() {
   });
   mainWindow.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/i.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   mainWindow.webContents.on('will-navigate', (event, url) => { if (!url.startsWith('certifica://app/')) event.preventDefault(); });
+  mainWindow.on('closed', () => { mainWindow = undefined; });
+  mainWindow.once('ready-to-show', activateMainWindow);
   await mainWindow.loadURL('certifica://app/index.html');
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  if (activationPending || !mainWindow.isVisible()) activateMainWindow();
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
+  app.on('second-instance', activateMainWindow);
   app.whenReady().then(start).catch(error => { dialog.showErrorBox('Falha ao iniciar', error instanceof Error ? error.message : String(error)); app.quit(); });
   app.on('window-all-closed', () => app.quit());
 }
